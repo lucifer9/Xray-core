@@ -19,4 +19,5 @@ message Config {
   repeated string auto_system_wfp_block_leak = 10;
   string GUID = 11;
   repeated string auto_system_routing_table_exclude = 12;
+  bool enable_icmp_echo_forwarding = 13;
 }
