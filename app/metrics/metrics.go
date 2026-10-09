@@ -28,15 +28,17 @@ type MetricsHandler struct {
 	tcpListener  xnet.Listener
 	listener     *OutboundListener
 	server       *http.Server
+	panel        http.Handler
 }
 
 // NewMetricsHandler creates a new MetricsHandler based on the given config.
-func NewMetricsHandler(ctx context.Context, config *Config, manager outbound.Manager, stats *feature_stats.Instance, observer observatory.Observatory) *MetricsHandler {
+func NewMetricsHandler(ctx context.Context, config *Config, manager outbound.Manager, stats *feature_stats.Instance, observer observatory.Observatory, panel http.Handler) *MetricsHandler {
 	return &MetricsHandler{
 		ctx:          ctx,
 		ohm:          manager,
 		statsManager: stats,
 		observer:     observer,
+		panel:        panel,
 		tag:          config.Tag,
 		listen:       config.Listen,
 	}
@@ -140,6 +142,7 @@ func (p *MetricsHandler) httpHandler() http.Handler {
 	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
 	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
 	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	mux.Handle("/panel/", http.StripPrefix("/panel", p.panel))
 	return mux
 }
 
