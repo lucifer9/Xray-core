@@ -2,10 +2,8 @@ package tun
 
 import (
 	"context"
-	"net/netip"
-	"strings"
+	"sync"
 	"sync/atomic"
-	"syscall"
 
 	"github.com/xtls/xray-core/app/policy"
 	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
@@ -20,7 +18,6 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core/runtime"
-	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
@@ -43,6 +40,10 @@ type Handler struct {
 	sniffingRequest session.SniffingRequest
 	uplinkCounter   stats.Counter
 	downlinkCounter stats.Counter
+	carrierPolicy   *outboundCarrierPolicy
+	carrierTracker  outboundCarrierTracker
+	closeOnce       sync.Once
+	closeErr        error
 	flowAdmission   atomic.Pointer[FlowAdmission]
 }
 
@@ -112,40 +113,18 @@ func (t *Handler) Start() error {
 		return err
 	}
 
+	var policy *outboundCarrierPolicy
+	var tracker outboundCarrierTracker
 	if t.config.AutoOutboundsInterface != "" {
-		tunIndex, err := tunInterface.Index()
+		policy, tracker, err = startOutboundCarrierPolicy(tunInterface, t.config)
 		if err != nil {
-			_ = tunInterface.Close()
-			return err
+			return errors.Combine(err, tunInterface.Close())
 		}
-		if t.config.AutoOutboundsInterface == "auto" {
-			t.config.AutoOutboundsInterface = ""
-		}
-		updater = &InterfaceUpdater{tunIndex: tunIndex, fixedName: t.config.AutoOutboundsInterface}
-		updater.Update()
-		internet.RegisterDialerController(func(network, address string, c syscall.RawConn) error {
-			iface := updater.Get()
-			if iface == nil {
-				errors.LogInfo(context.Background(), "[tun] falied to set interface > iface == nil")
-				return errors.New("iface not found")
-			}
-			var controlErr, sockErr error
-			controlErr = c.Control(func(fd uintptr) {
-				addrPort, _ := netip.ParseAddrPort(address)
-				// skip loopback
-				if addrPort.Addr().IsLoopback() || strings.HasPrefix(strings.ToLower(address), "localhost:") {
-					return
-				}
-				err := setinterface(network, address, fd, iface)
-				if err != nil {
-					sockErr = errors.New("[tun] falied to set interface").Base(err)
-				}
-			})
-			if sockErr != nil {
-				return sockErr
-			}
-			return controlErr
-		})
+	}
+
+	var tunStack Stack
+	cleanup := func() error {
+		return closeTunResources(tunStack, tracker, tunInterface, policy)
 	}
 
 	errors.LogInfo(t.ctx, tunName, " created")
@@ -155,24 +134,19 @@ func (t *Handler) Start() error {
 		MTU:         t.config.MTU,
 		IdleTimeout: t.policyManager.ForLevel(t.config.UserLevel).Timeouts.ConnectionIdle,
 	}
-	tunStack, err := NewStack(t.ctx, tunStackOptions, t)
+	tunStack, err = NewStack(t.ctx, tunStackOptions, t)
 	if err != nil {
-		_ = tunInterface.Close()
-		return err
+		return errors.Combine(err, cleanup())
 	}
 
 	err = tunStack.Start()
 	if err != nil {
-		_ = tunStack.Close()
-		_ = tunInterface.Close()
-		return err
+		return errors.Combine(err, cleanup())
 	}
 
 	err = tunInterface.Start()
 	if err != nil {
-		_ = tunStack.Close()
-		_ = tunInterface.Close()
-		return err
+		return errors.Combine(err, cleanup())
 	}
 
 	// Platform-specific system DNS takeover, where the platform implements it.
@@ -181,17 +155,31 @@ func (t *Handler) Start() error {
 		ConfigureSystemDNS(context.Context, string) error
 	}); ok {
 		if err := c.ConfigureSystemDNS(t.ctx, t.tag); err != nil {
-			_ = tunStack.Close()
-			_ = tunInterface.Close()
-			return errors.New("unable to set the system DNS (remove autoSystemDnsToGateway to run without)").Base(err)
+			return errors.Combine(errors.New("unable to set the system DNS (remove autoSystemDnsToGateway to run without)").Base(err), cleanup())
 		}
 	}
 
 	t.stack = tunStack
 	t.tun = tunInterface
+	t.carrierPolicy = policy
+	t.carrierTracker = tracker
 
 	errors.LogInfo(t.ctx, tunName, " up")
 	return nil
+}
+
+func closeTunResources(tunStack Stack, tracker outboundCarrierTracker, tunInterface Tun, policy *outboundCarrierPolicy) error {
+	var stackErr error
+	if tunStack != nil {
+		stackErr = tunStack.Close()
+	}
+	var trackerErr error
+	if tracker != nil {
+		trackerErr = tracker.StopOutboundCarrierTracking()
+	}
+	tunErr := common.CloseIfExists(tunInterface)
+	policyErr := common.CloseIfExists(policy)
+	return errors.Combine(stackErr, trackerErr, tunErr, policyErr)
 }
 
 // HandleConnection pass the connection coming from the ip stack to the routing dispatcher
@@ -253,12 +241,13 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
 
 // Close implements common.Closable.
 func (t *Handler) Close() error {
-	// cancel first so every dispatch in flight unwinds, then close the stack (resets TCP, ends UDP flows)
-	// and the tun
-	if t.cancel != nil {
-		t.cancel()
-	}
-	return errors.Combine(common.CloseIfExists(t.stack), common.CloseIfExists(t.tun))
+	t.closeOnce.Do(func() {
+		if t.cancel != nil {
+			t.cancel()
+		}
+		t.closeErr = closeTunResources(t.stack, t.carrierTracker, t.tun, t.carrierPolicy)
+	})
+	return t.closeErr
 }
 
 // Network implements proxy.Inbound
