@@ -288,7 +288,12 @@ func initInstanceWithConfig(s *Instance, apps appConfig, config *Config) error {
 		s.AddComponents(commander.New(ctx, apps.commander, services))
 	}
 	if apps.metrics != nil {
-		handler := metrics.NewMetricsHandler(ctx, apps.metrics, s.Outbound, s.Stats, s.Observatory, panel.New(s.Router, s.Inbound, s.Observatory))
+		handler := metrics.NewMetricsHandler(ctx, apps.metrics, s.Outbound, s.Stats, s.Observatory)
+		if apps.router != nil {
+			handler.Panel = panel.New(s.Router, s.Inbound, s.Observatory, s.Outbound)
+		} else {
+			errors.LogWarning(ctx, "metrics: panel disabled because routing is not configured")
+		}
 		s.AddComponents(handler)
 	}
 	s.AddComponents(observers...)
