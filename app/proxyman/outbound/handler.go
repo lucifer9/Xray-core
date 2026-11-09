@@ -282,6 +282,9 @@ func (h *Handler) SenderSettings() *serial.TypedMessage {
 	return serial.ToTypedMessage(h.senderSettings)
 }
 
+// GetOutbound exposes the active proxy for routing mode checks.
+func (h *Handler) GetOutbound() proxy.Outbound { return h.Proxy }
+
 // ProxySettings implements outbound.Handler.
 func (h *Handler) ProxySettings() *serial.TypedMessage {
 	return serial.ToTypedMessage(h.proxyConfig)

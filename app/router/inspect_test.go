@@ -38,6 +38,7 @@ func newInspectRouter(t *testing.T) *Router {
 	mockHs := mocks.NewOutboundManager(mockCtl)
 	mockHs.EXPECT().Select(gomock.Eq([]string{"a-"})).Return([]string{"a-1"}).AnyTimes()
 	mockHs.EXPECT().Select(gomock.Eq([]string{"b-"})).Return([]string{"b-1", "b-2"}).AnyTimes()
+	mockHs.EXPECT().GetHandler(gomock.Any()).Return(nil).AnyTimes()
 
 	r := new(Router)
 	common.Must(r.Init(context.TODO(), config, mocks.NewDNSClient(mockCtl), mockHs, nil))
