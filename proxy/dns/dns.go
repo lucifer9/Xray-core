@@ -112,6 +112,9 @@ func (h *Handler) Init(config *Config, dnsClient dns.Client, policyManager *poli
 	return nil
 }
 
+// DNSOutbound marks this proxy so global routing modes preserve DNS rules.
+func (*Handler) DNSOutbound() {}
+
 func (h *Handler) isOwnLink(ctx context.Context) bool {
 	return h.ownLinkVerifier != nil && h.ownLinkVerifier.IsOwnLink(ctx)
 }
