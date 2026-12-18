@@ -46,7 +46,6 @@ for branch in \
   local/route-exclusions \
   local/direct-echo \
   local/panel \
-  fix/xhttp-h3-dial-leak \
   fix/tun-udp-self-loop \
   dev \
   main; do
