@@ -19,7 +19,6 @@ upstream/main
     │   └── local/route-exclusions
     │       └── local/direct-echo
     ├── local/panel
-    ├── fix/xhttp-h3-dial-leak
     └── fix/tun-udp-self-loop
 
 dev = --no-ff merge of local/direct-echo, local/panel, and the fix/* branches, then maintenance documentation
@@ -87,7 +86,7 @@ Inspect upstream changes since the ledger's `Checked against` commit, prioritizi
 ```bash
 git log --oneline <old-base>..upstream/main -- \
   transport/internet \
-  features/dns/localdns \
+  app/dns/localdns \
   proxy/tun \
   infra/conf/tun.go
 ```
@@ -169,9 +168,9 @@ Run validation in increasing scope:
 For this patch stack, the minimum targeted checks are:
 
 ```bash
-go test ./transport/internet ./features/dns/localdns ./proxy/tun
+go test ./transport/internet ./app/dns/localdns ./proxy/tun
 go test ./infra/conf -run '^TestTunConfig'
-go test -race ./transport/internet ./features/dns/localdns ./proxy/tun
+go test -race ./transport/internet ./app/dns/localdns ./proxy/tun
 go test ./app/panel ./app/metrics ./app/observatory/burst
 go test ./app/router -skip TestChinaSites
 go test -race ./app/panel ./app/router -run 'Panel|ListBalancers|SetRuleBalancer|RoutingMode|RuleTargets'
