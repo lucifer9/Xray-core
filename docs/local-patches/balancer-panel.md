@@ -4,7 +4,7 @@ This file tracks the local web panel for inspecting and switching balancers. It 
 
 ## Patch stack
 
-Checked against: `main@8822721443495f2e03a5eb468924d522b87d6b7d` (equal to `upstream/main` at sync time).
+Checked against: `main@cb0b20ee851d7fd68a903756b0c6ae3cd6486349` (equal to `upstream/main` at sync time).
 
 `local/panel` is based directly on `main` and does not depend on any TUN behavior; `dev` merges it with `local/direct-echo` and the `fix/*` branches.
 
@@ -22,12 +22,12 @@ The panel is disabled with a warning when routing is not configured. `/debug/var
 
 | Issue | Behavior unit | Local commit | Upstream status | Residual delta |
 |---|---|---|---|---|
-| P1 | Router inspection | `020f10d0` | `local-only` | `Router.ListBalancers` (selectors, strategy, fallback, candidates, override, principle) and `Router.ListRuleTargets` (rule to outbound or balancer tag); upstream `ListRule` omits balancer tags and there is no balancer listing |
-| P2 | Atomic rule balancer switch | `020f10d0` | `local-only` | `Router.SetRuleBalancer` swaps the rule slice under the router mutex; upstream only offers RemoveRule then AddRule, which leaves a window where traffic misses the rule |
-| P3 | Latest burst probe result | `2d9c4a23` | `local-only` | `burst.Observer.LatestResults`; upstream exposes only window statistics, so a single on-demand `Check` result is not observable |
-| P4 | Panel HTTP handler | `98fd4027` | `local-only` | `app/panel` (embedded page and JSON API: status, override, rule switch, route test, on-demand check) and one mount in `app/metrics.httpHandler` |
-| P5 | Global routing mode | `5d532e12` | `local-only` | `Router.SetRoutingMode`/`GetRoutingMode` (`config`, `proxy` → balancer tag, `direct` → outbound tag), held in memory only. In `proxy` and `direct` mode `PickRoute` applies only rules whose outbound is a `dns` proxy; every other rule is skipped without being applied, so it triggers no DNS lookup and the IpIfNonMatch second pass does not run. Unmatched traffic goes to the mode target with an empty rule tag; the balancer is looked up by tag on each pick. `RuleTarget.KeptInGlobalMode` reports the kept rules |
-| P6 | Panel routing mode switch | `43338cd3` | `local-only` | `POST api/mode` (`direct` accepts only freedom outbounds); `api/status` gains `mode`, `directOutbounds`, and per-rule `keptInGlobal`; the page gains a proxy/config/direct switch and dims skipped rules |
+| P1 | Router inspection | `efcef9e1` | `local-only` | `Router.ListBalancers` (selectors, strategy, fallback, candidates, override, principle) and `Router.ListRuleTargets` (rule to outbound or balancer tag); upstream `ListRule` omits balancer tags and there is no balancer listing |
+| P2 | Atomic rule balancer switch | `efcef9e1` | `local-only` | `Router.SetRuleBalancer` swaps the rule slice under the router mutex; upstream only offers RemoveRule then AddRule, which leaves a window where traffic misses the rule |
+| P3 | Latest burst probe result | `86170c84` | `local-only` | `burst.Observer.LatestResults`; upstream exposes only window statistics, so a single on-demand `Check` result is not observable |
+| P4 | Panel HTTP handler | `167c4475` | `local-only` | `app/panel` (embedded page and JSON API: status, override, rule switch, route test, on-demand check) and one mount in `app/metrics.httpHandler` |
+| P5 | Global routing mode | `662adf08` | `local-only` | `Router.SetRoutingMode`/`GetRoutingMode` (`config`, `proxy` → balancer tag, `direct` → outbound tag), held in memory only. In `proxy` and `direct` mode `PickRoute` applies only rules whose outbound is a `dns` proxy; every other rule is skipped without being applied, so it triggers no DNS lookup and the IpIfNonMatch second pass does not run. Unmatched traffic goes to the mode target with an empty rule tag; the balancer is looked up by tag on each pick. `RuleTarget.KeptInGlobalMode` reports the kept rules |
+| P6 | Panel routing mode switch | `bd24a0b0` | `local-only` | `POST api/mode` (`direct` accepts only freedom outbounds); `api/status` gains `mode`, `directOutbounds`, and per-rule `keptInGlobal`; the page gains a proxy/config/direct switch and dims skipped rules |
 
 Interaction with upstream Lua routing (`8855145e`, checked 2026-10-11): when `routing.script` is set, `Router.PickRoute` returns the script's result and never consults the rule list. P1 still lists rules and balancers, and P2 still swaps the rule slice, but neither changes routing decisions in that mode; the panel's route test follows the script because it calls `PickRoute`. The script's `xray.router.PickOutbound` calls `Balancer.PickOutbound`, so panel overrides still apply to balancers picked from Lua. Upstream supplies none of P1–P4, so they stay `local-only`; no code change was made. P5 rejects `SetRoutingMode` for `proxy` and `direct` when a script is set, because the mode would have no effect.
 
@@ -36,6 +36,10 @@ Global mode also skips any rule that forwards API (commander) or reverse traffic
 Upstream overlap signals to watch: new RoutingService methods for balancer listing or rule updates (P1, P2), an ObservatoryService method for on-demand checks or per-sample results (P3), changes to `app/metrics.httpHandler` (P4 mount conflict), and a global, override, or catch-all mode in `Router.PickRoute` or RoutingService (P5).
 
 ## Verification at current baseline
+
+Rebased on 2026-12-23 onto `main@cb0b20ee` without conflicts; all five commits are patch-identical. P1–P6 stay `local-only`: the 18 upstream commits do not touch `app/router`, `app/metrics`, `app/observatory`, `app/proxyman/outbound`, `proxy/dns`, or `core/xray.go`. The race tests for panel, metrics, burst, core, and router (excluding `TestChinaSites`) passed. The HTTP smoke test was not triggered.
+
+## Verification at `main@88227214`
 
 P1–P6 remain local-only; no new upstream implementation. `78275015` and `b813aa5f` replace feature discovery and context wiring. Core injects the panel into the metrics handler, preserving the server shutdown from `e184d774`. The DNS marker avoids an import cycle. `43b357a1` changes process lookup, not global routing.
 

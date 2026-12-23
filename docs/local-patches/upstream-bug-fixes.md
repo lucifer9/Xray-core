@@ -4,7 +4,7 @@ This file tracks fixes for upstream bugs that upstream has not fixed yet. It use
 
 ## Patch stack
 
-Checked against: `main@8822721443495f2e03a5eb468924d522b87d6b7d` (equal to `upstream/main` at sync time).
+Checked against: `main@cb0b20ee851d7fd68a903756b0c6ae3cd6486349` (equal to `upstream/main` at sync time).
 
 Each fix is an independent branch on `main`; `dev` merges them together with `local/direct-echo` and `local/panel`.
 
@@ -13,7 +13,7 @@ Each fix is an independent branch on `main`; `dev` merges them together with `lo
 | Issue | Behavior unit | Local branch | Local commit | Upstream status | Residual delta |
 |---|---|---|---|---|---|
 | F1 | XHTTP/3 failed dial releases its QUIC transport | — | — | `absorbed` | None; upstream closes both resources |
-| F2 | Freedom UDP socket never shares the port of its TUN source | `fix/tun-udp-self-loop` | `aafe2bee` | `partial` | `proxy/freedom/freedom.go` closes and redials a UDP socket whose local port equals the source port of the TUN flow it serves. The flow's source is an address of this host, so otherwise the replies written back to the TUN reach the unconnected socket itself and are forwarded again without end, which pins the CPU and keeps the flow from going idle |
+| F2 | Freedom UDP socket never shares the port of its TUN source | `fix/tun-udp-self-loop` | `113ac26b` | `partial` | `proxy/freedom/freedom.go` closes and redials a UDP socket whose local port equals the source port of the TUN flow it serves. The flow's source is an address of this host, so otherwise the replies written back to the TUN reach the unconnected socket itself and are forwarded again without end, which pins the CPU and keeps the flow from going idle |
 
 ## Background
 
@@ -27,6 +27,12 @@ F2 is not limited to Darwin. On Linux, the TUN's `autoOutboundsInterface` binds 
 Upstream overlap signals to watch: changes to the `DialEarly` error path in `transport/internet/splithttp/dialer.go` (F1), and any upstream handling of the freedom socket port or of TUN replies addressed to Xray's own sockets (F2). On 2026-10-29 a search of XTLS/Xray-core issues and pull requests found neither bug; related but different issues are #7160 (an unbound dial looping into the TUN), #6328 (H3 ports kept on XMUX rotation, fixed), and #5956 (splithttp reconnect leaks, not merged). apernet/quic-go has issues disabled and no related pull request; the transport's lifetime belongs to its caller.
 
 ## Verification at current baseline
+
+Rebased on 2026-12-23 onto `main@cb0b20ee` without conflicts; F2 is patch-identical and stays `partial`. Upstream changed neither `proxy/freedom` nor `transport/internet/system_dialer.go`, so the test without the fix was not repeated. The freedom race tests passed with the fix.
+
+F1 stays `absorbed`: `58d5fcd6` reworks the XHTTP client but keeps the cleanup after a failed `DialEarly`.
+
+## Verification at `main@88227214`
 
 F1: `8e074074` and `1b72b90c` close the packet connection before the QUIC transport on failed DialEarly. The adapted leak test passed three times on upstream and detected three listening transports with cleanup removed. Retired `cf9635ad`.
 
