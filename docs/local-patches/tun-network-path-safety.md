@@ -57,7 +57,7 @@ All rows below are checked against `main@cb0b20ee`; the 2026-12-23 sync retains 
 
 ## 2026-12-23 integration decisions (`main@cb0b20ee`)
 
-`main` advanced from `88227214` to `cb0b20ee` (v26.12.22) with 18 commits; local `main` already matched upstream. Clean dev `83b05f2f` (tree `55cb1a10a0515f4ffc9c7067231aa4e0d25cb7fd`) is preserved at `backup/dev-before-upstream-sync-20261223-101808`. Old topic tips in stack order: `032f94d6`, `0bfd59a0`, `237268e8`, `43338cd3`, `aafe2bee`. Merge `8b279664` integrates the new topic tips before the 23 maintenance commits. No push or deployment.
+`main` advanced from `88227214` to `cb0b20ee` (v26.12.22) with 18 commits; local `main` already matched upstream. Clean dev `83b05f2f` (tree `55cb1a10a0515f4ffc9c7067231aa4e0d25cb7fd`) was preserved at `backup/dev-before-upstream-sync-20261223-101808`; the sync was accepted and the ref removed. Old topic tips in stack order: `032f94d6`, `0bfd59a0`, `237268e8`, `43338cd3`, `aafe2bee`. Merge `8b279664` integrates the new topic tips before the 23 maintenance commits. At the operator's request, the rewritten `dev`, `local/*`, and `fix/tun-udp-self-loop` branches were force-pushed to `origin` with leases on their old tips, and the retired `fix/xhttp-h3-dial-leak` was deleted locally and on `origin`. No deployment.
 
 - `0176bef6` adds an optional per-handler flow admission hook. It was the only conflict: `handler.go` keeps upstream's `flowAdmission` field and setter next to the carrier policy fields. The hook runs in `HandleConnection`, so it covers TCP and UDP flows and not ICMP Echo, with or without a prober.
 - `0a6b25fb` drops packets to multicast and `255.255.255.255` in `stack.input`, before `handleICMP`. Direct Echo therefore no longer probes those destinations. Unit 10 takes this unchanged.
@@ -70,7 +70,7 @@ Go 1.27.5, Darwin arm64. All required checks of the upstream-sync skill passed o
 
 ## 2026-12-18 integration decisions (`main@88227214`)
 
-Fetched 79 commits since `676eaf66`; local main already matched upstream. Clean dev `993a16d2` (tree `1b21641077be6ac3baa90322213da23c8fdfa0cc`) is preserved at `backup/dev-before-upstream-sync-20261218-100548`. Old topic tips in stack order: `591ac99b`, `33a0565d`, `b906312c`, `121c4ecc`, `cf9635ad`, `189e4d32`. Merge `3be7d562` integrates the three surviving topic heads before the 21 maintenance commits. No push or deployment.
+Fetched 79 commits since `676eaf66`; local main already matched upstream. Clean dev `993a16d2` (tree `1b21641077be6ac3baa90322213da23c8fdfa0cc`) was preserved at `backup/dev-before-upstream-sync-20261218-100548`, since removed. Old topic tips in stack order: `591ac99b`, `33a0565d`, `b906312c`, `121c4ecc`, `cf9635ad`, `189e4d32`. Merge `3be7d562` integrates the three surviving topic heads before the 21 maintenance commits. No push or deployment.
 
 - Units 01–16 retain the upstream contributions and residuals listed above. Keep caller context through the local DNS move (`78275015`, `b813aa5f`), cancel dispatches before releasing resources and close UDP flows before waiting for Echo (`1c5a1fbf`). Keep the per-family guard in the consolidated Windows file (`862e59a2`).
 - `d9131d38` assigns protobuf 11 to GUID. Exclusions remain 12 and Direct Echo moves to 13. JSON keys are unchanged; regenerate old serialized configurations from JSON or Echo will not be enabled.
