@@ -143,7 +143,7 @@ For each topic:
 2. review every skipped or conflict-resolved commit;
 3. drop fully absorbed behavior;
 4. rewrite partially absorbed commits into residual deltas;
-5. run that topic's targeted tests before proceeding;
+5. if the topic had a conflict or its `git range-diff` shows any commit other than `=`, run the tests of the packages it changes before proceeding; an unchanged topic is covered by the integration run in Phase 5;
 6. update its ledger entries.
 
 Enable recorded conflict reuse, but review every reused resolution:
@@ -157,32 +157,16 @@ Never accept a rerere result solely because it applies cleanly.
 
 ## Phase 5: Validate behavior and history
 
-Run validation in increasing scope:
+Review first, then test the final tree once. A fix found in review after the tests means running them again.
 
-1. tests for each changed behavior unit;
-2. race tests for controller/carrier concurrency;
-3. affected package tests;
-4. Linux, Darwin, Windows, Android, iOS, and FreeBSD compile checks where applicable;
-5. a minimal smoke test when platform privileges are available.
+### Review the history and delta
 
-For this patch stack, the minimum targeted checks are:
-
-```bash
-go test ./transport/internet ./app/dns/localdns ./proxy/tun
-go test ./infra/conf -run '^TestTunConfig'
-go test -race ./transport/internet ./app/dns/localdns ./proxy/tun
-go test ./app/panel ./app/metrics ./app/observatory/burst
-go test ./app/router -skip TestChinaSites
-go test -race ./app/panel ./app/router -run 'Panel|ListBalancers|SetRuleBalancer|RoutingMode|RuleTargets'
-go test -race ./proxy/freedom ./transport/internet/splithttp
-go run ./infra/vprotogen/main.go -mode check -pwd ./
-```
-
-Compare the old and new patch queues:
+Compare the old and new patch queues, including each `fix/*` branch:
 
 ```bash
 git range-diff <old-base>..<old-direct-echo> upstream/main..<new-direct-echo>
 git range-diff <old-base>..<old-panel> upstream/main..<new-panel>
+git range-diff <old-base>..<old-fix> upstream/main..<new-fix>
 ```
 
 Review the final delta:
@@ -192,7 +176,48 @@ git diff --stat upstream/main..<new-tip>
 git diff --check upstream/main..<new-tip>
 ```
 
-Check specifically for duplicated logic, stale compatibility branches, swallowed errors, weakened fail-closed behavior, generated-file drift, and unmentioned public configuration changes.
+Check specifically for duplicated logic, stale compatibility branches, swallowed errors, lost warnings, weakened fail-closed behavior, generated-file drift, and unmentioned public configuration changes.
+
+### Required checks
+
+Run these on the integration tree in every sync. They are independent, so run them in parallel:
+
+```bash
+go build ./...
+go test -race ./transport/internet ./app/dns/localdns ./proxy/tun ./proxy/freedom ./app/panel ./app/metrics ./app/observatory/burst ./core
+go test -race ./app/router -skip TestChinaSites
+go test ./infra/conf -run '^TestTunConfig'
+go run ./infra/vprotogen/main.go -mode check -pwd ./
+(for os in linux windows freebsd; do GOOS=$os GOARCH=amd64 CGO_ENABLED=0 go vet -testinggoroutine=false ./transport/internet ./app/dns/localdns ./proxy/tun || exit 1; done)
+```
+
+The race run replaces a plain run of the same packages. The vet loop is the cross-platform check: it type-checks the platform files and tests that a macOS build skips, so it replaces separate application builds and test-binary builds.
+
+When a local patch starts or stops changing a package, update this list in the same sync.
+
+### Conditional checks
+
+Run a check when the upstream range, a conflict resolution, or a local edit meets its trigger:
+
+| Trigger | Check |
+|---|---|
+| The shared stack in `proxy/tun` (`stack.go`, `stack_echo.go`, `tcp_*.go`, `udp_*.go`) changed | `go test ./proxy/wireguard ./proxy/masque` |
+| Freedom's UDP dial or `transport/internet/system_dialer.go` changed | Run `TestUDPRedialsWhenSocketTakesTunSourcePort` on upstream without the fix, to decide whether F2 is absorbed |
+| `core/xray.go`, `infra/conf/xray.go`, or `app/metrics` changed | Start a built binary from a JSON configuration with `metrics.listen` on loopback and request `/panel/api/status`; the panel tests bypass JSON configuration |
+| `infra/conf/tun.go` or `proxy/tun/config.proto` changed | `run -test` on a configuration combining TUN, route exclusion, and Direct Echo |
+| Android, iOS, or Darwin files or build tags in `proxy/tun` changed | `GOOS=android` and `GOOS=ios` with `GOARCH=arm64 CGO_ENABLED=0 go build ./proxy/tun` |
+| Linux route, carrier, or Echo code changed | `TestLinux.*Smoke` as root in an isolated network namespace through `orb`, with `XRAY_TUN_PRIVILEGED_SMOKE=1`; report it as not run if the VM is unavailable |
+
+Add any other check only for a concrete risk in this sync's changes, and name that risk in the report.
+
+### Known baseline failures
+
+These also fail on untouched upstream. Accept them as listed, and investigate only a different failure:
+
+- `app/router` `TestChinaSites` needs `resources/geosite.dat`, which is absent locally.
+- Android `infra/conf` test binaries and the full Android application fail to link with `github.com/wlynxg/anet: invalid reference to net.zoneCache`.
+- `go vet` reports unreachable code in `infra/conf/xray.go` and protobuf-message copylocks in `transport/internet/splithttp`.
+- `go vet` reports `testing.T.Fatal` called from a non-test goroutine in `transport/internet/finalmask_tcp_test.go`, so the vet loop disables that analyzer. Remove the flag once upstream fixes the test.
 
 ## Phase 6: Update the ledger and promote
 
@@ -203,6 +228,8 @@ For every behavior unit touched by the sync, update:
 - `Checked against`;
 - `Residual delta`;
 - `Verification`.
+
+The ledger's verification entries are history. Phase 5 alone decides which checks the next sync runs.
 
 Do not store the only mapping in commit messages or Git notes. Commit hashes and patch IDs are secondary identifiers; the behavior unit and its tests are primary.
 
@@ -216,6 +243,6 @@ Report:
 - old backup ref;
 - new topic and integration tips;
 - absorbed, partial, superseded, and retained behavior units;
-- tests and compile checks run;
+- required checks run, and each conditional check run with its trigger;
 - unresolved risks or platform checks not run;
 - whether any push or remote mutation occurred.
