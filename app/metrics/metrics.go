@@ -28,6 +28,7 @@ type MetricsHandler struct {
 	tcpListener  xnet.Listener
 	listener     *OutboundListener
 	server       *http.Server
+	Panel        http.Handler
 }
 
 // NewMetricsHandler creates a new MetricsHandler based on the given config.
@@ -140,6 +141,9 @@ func (p *MetricsHandler) httpHandler() http.Handler {
 	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
 	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
 	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	if p.Panel != nil {
+		mux.Handle("/panel/", http.StripPrefix("/panel", p.Panel))
+	}
 	return mux
 }
 

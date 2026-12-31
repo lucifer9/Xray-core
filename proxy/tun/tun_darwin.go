@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -56,7 +57,11 @@ type DarwinTun struct {
 
 	routeMonitor     *os.File
 	routeMonitorOnce sync.Once
+	routeMonitorWait sync.WaitGroup
+	carrierPolicy    *outboundCarrierPolicy
+	fixedCarrierName string
 	systemRoutes     []netip.Prefix
+	plannedRoutes    []netip.Prefix
 	gateway          netip.Prefix
 }
 
@@ -175,6 +180,11 @@ func NewTun(options *Config) (Tun, error) {
 		}, nil
 	}
 
+	plannedRoutes, err := buildDarwinSystemRoutes(options.AutoSystemRoutingTable, options.AutoSystemRoutingTableExclude)
+	if err != nil {
+		return nil, err
+	}
+
 	// macOS: create our own utun interface
 	tunFile, err := open(options.Name)
 	if err != nil {
@@ -194,12 +204,13 @@ func NewTun(options *Config) (Tun, error) {
 	}
 
 	return &DarwinTun{
-		tunFile: tunFile,
-		options: options,
-		tunFd:   int(tunFile.Fd()),
-		ownsFd:  true,
-		waitKq:  newWaitKqueue(int(tunFile.Fd())),
-		gateway: gateway,
+		waitKq:        newWaitKqueue(int(tunFile.Fd())),
+		tunFile:       tunFile,
+		options:       options,
+		tunFd:         int(tunFile.Fd()),
+		ownsFd:        true,
+		gateway:       gateway,
+		plannedRoutes: plannedRoutes,
 	}, nil
 }
 
@@ -212,24 +223,11 @@ func (t *DarwinTun) Start() error {
 		return err
 	}
 
-	if updater != nil {
-		fd, err := unix.Socket(unix.AF_ROUTE, unix.SOCK_RAW, 0)
-		if err != nil {
-			_ = t.unsetSystemRoutes()
-			return err
-		}
-		t.routeMonitor = os.NewFile(uintptr(fd), "xray-route-monitor")
-		go t.monitorRouteChanges()
-	}
 	return nil
 }
 
 func (t *DarwinTun) Close() error {
-	t.routeMonitorOnce.Do(func() {
-		if t.routeMonitor != nil {
-			_ = t.routeMonitor.Close()
-		}
-	})
+	_ = t.StopOutboundCarrierTracking()
 	if t.waitKq != nil {
 		t.waitKq.close()
 	}
@@ -238,6 +236,7 @@ func (t *DarwinTun) Close() error {
 }
 
 func (t *DarwinTun) monitorRouteChanges() {
+	defer t.routeMonitorWait.Done()
 	buffer := make([]byte, 64*1024)
 	for {
 		if _, err := t.routeMonitor.Read(buffer); err != nil {
@@ -246,8 +245,11 @@ func (t *DarwinTun) monitorRouteChanges() {
 			}
 			return
 		}
-		if updater != nil {
-			updater.Update()
+		if t.carrierPolicy != nil {
+			index, err := t.Index()
+			if err == nil {
+				_ = t.carrierPolicy.refresh(index, t.fixedCarrierName)
+			}
 		}
 	}
 }
@@ -570,14 +572,52 @@ func setinterface(network, address string, fd uintptr, iface *net.Interface) err
 	}
 }
 
-func findOutboundInterface(tunIndex int, fixedName string) (*net.Interface, error) {
+func validateOutboundCarrierBinding() error { return nil }
+
+func (t *DarwinTun) StartOutboundCarrierTracking(policy *outboundCarrierPolicy, fixedName string) error {
+	if runtime.GOOS == "ios" && fixedName == "" {
+		return xerrors.New("automatic Outbound carrier interface tracking is not supported on iOS")
+	}
+	fd, err := unix.Socket(unix.AF_ROUTE, unix.SOCK_RAW, 0)
+	if err != nil {
+		return xerrors.New("failed to open route monitor").Base(err)
+	}
+	t.routeMonitor = os.NewFile(uintptr(fd), "xray-route-monitor")
+	t.carrierPolicy = policy
+	t.fixedCarrierName = fixedName
+	index, err := t.Index()
+	if err != nil {
+		_ = t.routeMonitor.Close()
+		return err
+	}
+	if err := policy.refresh(index, fixedName); err != nil {
+		_ = t.routeMonitor.Close()
+		return err
+	}
+	t.routeMonitorWait.Add(1)
+	go t.monitorRouteChanges()
+	return nil
+}
+
+func (t *DarwinTun) StopOutboundCarrierTracking() error {
+	t.routeMonitorOnce.Do(func() {
+		if t.routeMonitor != nil {
+			_ = t.routeMonitor.Close()
+		}
+	})
+	t.routeMonitorWait.Wait()
+	t.carrierPolicy = nil
+	return nil
+}
+
+func findOutboundInterface(family carrierFamily, tunIndex int, fixedName string) (*net.Interface, error) {
 	if fixedName != "" {
 		iface, err := net.InterfaceByName(fixedName)
 		if err != nil {
 			return nil, err
 		}
-		if iface.Index == tunIndex {
-			return nil, errors.New("outbound interface cannot be the TUN interface")
+		if err := validateFixedCarrierInterface(iface, tunIndex); err != nil {
+			return nil, err
 		}
 		return iface, nil
 	}
@@ -590,8 +630,13 @@ func findOutboundInterface(tunIndex int, fixedName string) (*net.Interface, erro
 	if err != nil {
 		return nil, err
 	}
+	return selectDarwinDefaultRoute(messages, family, tunIndex, net.InterfaceByIndex)
+}
 
-	var ipv6Index int
+func selectDarwinDefaultRoute(messages []route.Message, family carrierFamily, tunIndex int, interfaceByIndex func(int) (*net.Interface, error)) (*net.Interface, error) {
+	// Darwin's routing socket returns the RIB in kernel route-preference order.
+	// x/net/route exposes no route metric beyond path MTU, so the first usable
+	// default route for the requested family is the operating-system choice.
 	for _, message := range messages {
 		routeMessage, ok := message.(*route.RouteMessage)
 		if !ok || routeMessage.Index == tunIndex {
@@ -601,22 +646,20 @@ func findOutboundInterface(tunIndex int, fixedName string) (*net.Interface, erro
 			continue
 		}
 
-		family, ok := defaultRouteFamily(routeMessage)
+		routeFamily, ok := defaultRouteFamily(routeMessage)
 		if !ok {
 			continue
 		}
-		if family == unix.AF_INET {
-			return usableDarwinInterface(routeMessage.Index)
-		}
-		if family == unix.AF_INET6 && ipv6Index == 0 {
-			ipv6Index = routeMessage.Index
+		if (routeFamily == unix.AF_INET && family == carrierIPv4) ||
+			(routeFamily == unix.AF_INET6 && family == carrierIPv6) {
+			iface, err := interfaceByIndex(routeMessage.Index)
+			if err != nil || iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+				continue
+			}
+			return iface, nil
 		}
 	}
-
-	if ipv6Index != 0 {
-		return usableDarwinInterface(ipv6Index)
-	}
-	return nil, errors.New("default route not found")
+	return nil, errNoOutboundCarrier
 }
 
 func defaultRouteFamily(message *route.RouteMessage) (int, bool) {
@@ -644,23 +687,8 @@ func defaultRouteFamily(message *route.RouteMessage) (int, bool) {
 	}
 }
 
-func usableDarwinInterface(index int) (*net.Interface, error) {
-	iface, err := net.InterfaceByIndex(index)
-	if err != nil {
-		return nil, err
-	}
-	if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-		return nil, errors.New("default route interface is not usable")
-	}
-	return iface, nil
-}
-
 func (t *DarwinTun) setSystemRoutes() error {
-	routes, err := buildDarwinSystemRoutes(t.options.AutoSystemRoutingTable)
-	if err != nil {
-		return err
-	}
-	if len(routes) == 0 {
+	if len(t.plannedRoutes) == 0 {
 		return nil
 	}
 
@@ -668,14 +696,29 @@ func (t *DarwinTun) setSystemRoutes() error {
 	if err != nil {
 		return err
 	}
-	for _, destination := range routes {
-		if err := execDarwinRoute(unix.RTM_ADD, tunIndex, destination, t.gateway); err != nil {
-			_ = t.unsetSystemRoutes()
-			return xerrors.New("failed to add system route ", destination).Base(err)
-		}
-		t.systemRoutes = append(t.systemRoutes, destination)
+	installed, err := applyDarwinSystemRoutes(tunIndex, t.plannedRoutes, t.gateway, execDarwinRoute)
+	if err != nil {
+		return err
 	}
+	t.systemRoutes = installed
 	return nil
+}
+
+func applyDarwinSystemRoutes(interfaceIndex int, routes []netip.Prefix, gateway netip.Prefix, execute func(int, int, netip.Prefix, netip.Prefix) error) ([]netip.Prefix, error) {
+	installed := make([]netip.Prefix, 0, len(routes))
+	for _, destination := range routes {
+		if err := execute(unix.RTM_ADD, interfaceIndex, destination, gateway); err != nil {
+			var rollbackErrors []error
+			for i := len(installed) - 1; i >= 0; i-- {
+				if rollbackErr := execute(unix.RTM_DELETE, interfaceIndex, installed[i], gateway); rollbackErr != nil && !errors.Is(rollbackErr, unix.ESRCH) {
+					rollbackErrors = append(rollbackErrors, xerrors.New("failed to roll back system route ", installed[i]).Base(rollbackErr))
+				}
+			}
+			return nil, xerrors.Combine(append([]error{xerrors.New("failed to add system route ", destination).Base(err)}, rollbackErrors...)...)
+		}
+		installed = append(installed, destination)
+	}
+	return installed, nil
 }
 
 func (t *DarwinTun) unsetSystemRoutes() error {
@@ -694,19 +737,8 @@ func (t *DarwinTun) unsetSystemRoutes() error {
 	return xerrors.Combine(errs...)
 }
 
-func buildDarwinSystemRoutes(configured []string) ([]netip.Prefix, error) {
-	routes := make([]netip.Prefix, 0, len(configured))
-	seen := make(map[netip.Prefix]struct{})
-
-	appendRoute := func(prefix netip.Prefix) {
-		prefix = prefix.Masked()
-		if _, found := seen[prefix]; found {
-			return
-		}
-		seen[prefix] = struct{}{}
-		routes = append(routes, prefix)
-	}
-
+func buildDarwinSystemRoutes(configured, excluded []string) ([]netip.Prefix, error) {
+	expanded := make([]string, 0, len(configured)+16)
 	for _, value := range configured {
 		prefix, err := netip.ParsePrefix(value)
 		if err != nil {
@@ -715,14 +747,17 @@ func buildDarwinSystemRoutes(configured []string) ([]netip.Prefix, error) {
 		prefix = prefix.Masked()
 		if prefix.Bits() == 0 {
 			for _, protected := range darwinProtectedDefaultRoutes(prefix.Addr().Is4()) {
-				appendRoute(protected)
+				expanded = append(expanded, protected.String())
 			}
 			continue
 		}
-		appendRoute(prefix)
+		expanded = append(expanded, prefix.String())
 	}
-
-	return routes, nil
+	plan, err := PlanAutomaticSystemRoutes(expanded, excluded, RouteCapacity{IPv4: maxAutomaticSystemRoutesPerFamily, IPv6: maxAutomaticSystemRoutesPerFamily})
+	if err != nil {
+		return nil, err
+	}
+	return append(plan.IPv4, plan.IPv6...), nil
 }
 
 func darwinProtectedDefaultRoutes(ipv4 bool) []netip.Prefix {

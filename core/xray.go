@@ -13,6 +13,7 @@ import (
 	"github.com/xtls/xray-core/app/metrics"
 	"github.com/xtls/xray-core/app/observatory"
 	"github.com/xtls/xray-core/app/observatory/burst"
+	"github.com/xtls/xray-core/app/panel"
 	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/app/proxyman/inbound"
@@ -288,6 +289,11 @@ func initInstanceWithConfig(s *Instance, apps appConfig, config *Config) error {
 	}
 	if apps.metrics != nil {
 		handler := metrics.NewMetricsHandler(ctx, apps.metrics, s.Outbound, s.Stats, s.Observatory)
+		if apps.router != nil {
+			handler.Panel = panel.New(s.Router, s.Inbound, s.Observatory, s.Outbound)
+		} else {
+			errors.LogWarning(ctx, "metrics: panel disabled because routing is not configured")
+		}
 		s.AddComponents(handler)
 	}
 	s.AddComponents(observers...)
