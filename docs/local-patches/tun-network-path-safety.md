@@ -4,17 +4,17 @@ This file tracks the behavior that remains local relative to the checked upstrea
 
 ## Patch stack
 
-Checked against: `main@cb0b20ee851d7fd68a903756b0c6ae3cd6486349` (equal to `upstream/main` at sync time).
+Checked against: `main@b1ed35bdafa1625a8764fe8df95009fc66df0841` (equal to `upstream/main` at sync time).
 
 The clone now has an `upstream` remote, and `main` mirrors `upstream/main`. The 2026-09-29 and 2026-09-30 synchronizations used the existing `main` without fetching, moving `main`, or pushing.
 
 ```text
-main cb0b20ee
-├── local/tun-carrier-policy  056acb8c
-│   └── local/route-exclusions  2e1ec39c
-│       └── local/direct-echo  931e0c57
-├── local/panel  bd24a0b0  (see balancer-panel.md)
-└── fix/tun-udp-self-loop  113ac26b  (see upstream-bug-fixes.md)
+main b1ed35bd
+├── local/tun-carrier-policy  5436cdd3
+│   └── local/route-exclusions  671754e8
+│       └── local/direct-echo  affff367
+├── local/panel  7eec3768  (see balancer-panel.md)
+└── fix/tun-udp-self-loop  a5f33022  (see upstream-bug-fixes.md)
 
 dev = --no-ff merge of local/direct-echo, local/panel, and the fix/* branches, then maintenance documentation
 ```
@@ -34,26 +34,38 @@ Before the 2026-09-29 synchronization, the base was `e5e85ca9` and the integrati
 
 ## Behavior units
 
-All rows below are checked against `main@cb0b20ee`; the 2026-12-23 sync retains every residual behavior and the existing statuses. Verification and platform limitations are recorded below the table. No complete local commit was absorbed or dropped; units 01, 02 and 10 shrank to residual deltas (see the 2026-10-19 integration decisions), unit 01 shrank again on 2026-10-22, and unit 04 shrank on 2026-10-29.
+All rows below are checked against `main@b1ed35bd`; the 2026-12-31 sync retains every residual behavior and the existing statuses. Verification and platform limitations are recorded below the table. No complete local commit was absorbed or dropped; units 01, 02 and 10 shrank to residual deltas (see the 2026-10-19 integration decisions), unit 01 shrank again on 2026-10-22, and unit 04 shrank on 2026-10-29.
 
 | Issue | Behavior unit | Local branch | Local commit | Upstream status | Upstream commits | Residual delta |
 |---|---|---|---|---|---|---|
-| 01 | Lifecycle-scoped dial controls | `local/tun-carrier-policy` | `056acb8c` | `partial` | `fe2ae23f`, `23e22923` | Closable scoped controller registration (`RegisterScopedDialerController`), one stable snapshot of permanent and scoped controllers per dial, and local DNS dials through that snapshot. Fail-closed controller errors, `BindError` aborts, the controller-before-socket-option order, and UDP controllers receiving the destination rather than the wildcard listen address are upstream behavior |
-| 02 | Process-wide Outbound carrier policy ownership | `local/tun-carrier-policy` | `056acb8c` | `partial` | `fe2ae23f`, `3071fbfa` | Single lifecycle owner, restart-safe cleanup, family isolation, and loopback exemption. Upstream now fails a connection leg when the TUN controller cannot bind it, but keeps one permanent controller and one interface for both IP versions. The carrier binder calls the platform `setinterface` unchanged, so upstream's Windows `BindError` and single-family UDP retry apply to it |
-| 03 | Linux Outbound carrier tracking | `local/tun-carrier-policy` | `056acb8c` | `local-only` | — | Observer-before-snapshot startup, route/link refresh with failure-log de-duplication, and family-specific default-route selection |
-| 04 | macOS Outbound carrier tracking | `local/tun-carrier-policy` | `056acb8c` | `partial` | `6a4274ab` | Routing-socket observation, usable-route selection, and iOS limitation. Family-specific socket binding in `setinterface` is upstream behavior |
-| 05 | Windows default-route carrier tracking | `local/tun-carrier-policy` | `056acb8c` | `partial` | `c7245c03`, `1f304916`, `8989adfd`, `3071fbfa` | Family-specific route selection, combined-metric ordering without Wi-Fi preference, policy ownership, observer-before-snapshot startup, and failure cleanup; scoped-controller integration for upstream WFP DNS resolution; upstream weak host send guard driven by the per-family carriers and the local tracking refresh; reuse upstream route-table APIs and route/interface notifications, and upstream's dual-stack detection in `setinterface` |
-| 06 | Common CIDR Automatic system route planner | `local/route-exclusions` | `2e1ec39c` | `local-only` | — | Deterministic normalization, subtraction, capacity checks, fuzz coverage, and large fixture |
-| 07 | Linux Excluded route prefixes | `local/route-exclusions` | `2e1ec39c` | `local-only` | — | Common plan installation, incremental ownership, and reverse rollback |
-| 08 | macOS Excluded route prefixes | `local/route-exclusions` | `2e1ec39c` | `local-only` | — | Exclusions after protected-default expansion and owned-route rollback |
-| 09 | Windows Excluded route prefixes | `local/route-exclusions` | `2e1ec39c` | `local-only` | — | Wintun routes derived from the common route plan |
-| 10 | Optional Echo prober seam | `local/direct-echo` | `931e0c57` | `partial` | `70ef97d5`, `8703fdb1` | Upstream answers Echo in the stack itself, which is Local Echo. Residual: `StackOptions.EchoProber` diverts requests to a prober, the stack owns its lifetime and waits for in-flight replies on Close, replies carry the remote TTL, and missing carriers produce network unreachable from the TUN gateway |
-| 11 | Bounded Direct Echo engine | `local/direct-echo` | `931e0c57` | `local-only` | — | Shared sockets, remapping, matching, limits, carrier replacement, single-stack family degradation, cancellation, and shutdown |
-| 12 | Linux Direct Echo transport | `local/direct-echo` | `931e0c57` | `local-only` | — | Raw ICMPv4/ICMPv6 transport bound to the Linux carrier interface |
-| 13 | macOS Direct Echo transport | `local/direct-echo` | `931e0c57` | `local-only` | — | Family-specific Darwin raw-socket binding and reply metadata |
-| 14 | Direct Echo activation | `local/direct-echo` | `931e0c57` | `local-only` | — | Public configuration, supported-platform activation, startup validation with per-family carrier degradation, ICMP network-unreachable reporting, documentation, and explicit unsupported-platform failure |
-| 15 | FreeBSD carrier policy integration | `local/tun-carrier-policy` | `056acb8c` | `partial` | `c1958dba`, `1dd2a0bd` | Retain upstream escape FIB implementation and system DNS takeover; connect it to the lifecycle owner, publish per-family carriers only after successful FIB synchronization, invalidate carriers on synchronization failure, and wait for monitor shutdown using a pollable descriptor |
-| 16 | FreeBSD Excluded route prefixes | `local/route-exclusions` | `2e1ec39c` | `local-only` | — | Apply the common planner after upstream protected-default expansion, validate before interface creation, and propagate route rollback failures |
+| 01 | Lifecycle-scoped dial controls | `local/tun-carrier-policy` | `5436cdd3` | `partial` | `fe2ae23f`, `23e22923` | Closable scoped controller registration (`RegisterScopedDialerController`), one stable snapshot of permanent and scoped controllers per dial, and local DNS dials through that snapshot. Fail-closed controller errors, `BindError` aborts, the controller-before-socket-option order, and UDP controllers receiving the destination rather than the wildcard listen address are upstream behavior |
+| 02 | Process-wide Outbound carrier policy ownership | `local/tun-carrier-policy` | `5436cdd3` | `partial` | `fe2ae23f`, `3071fbfa` | Single lifecycle owner, restart-safe cleanup, family isolation, and loopback exemption. Upstream now fails a connection leg when the TUN controller cannot bind it, but keeps one permanent controller and one interface for both IP versions. The carrier binder calls the platform `setinterface` unchanged, so upstream's Windows `BindError` and single-family UDP retry apply to it |
+| 03 | Linux Outbound carrier tracking | `local/tun-carrier-policy` | `5436cdd3` | `local-only` | — | Observer-before-snapshot startup, route/link refresh with failure-log de-duplication, and family-specific default-route selection |
+| 04 | macOS Outbound carrier tracking | `local/tun-carrier-policy` | `5436cdd3` | `partial` | `6a4274ab` | Routing-socket observation, usable-route selection, and iOS limitation. Family-specific socket binding in `setinterface` is upstream behavior |
+| 05 | Windows default-route carrier tracking | `local/tun-carrier-policy` | `5436cdd3` | `partial` | `c7245c03`, `1f304916`, `8989adfd`, `3071fbfa` | Family-specific route selection, combined-metric ordering without Wi-Fi preference, policy ownership, observer-before-snapshot startup, and failure cleanup; scoped-controller integration for upstream WFP DNS resolution; upstream weak host send guard driven by the per-family carriers and the local tracking refresh; reuse upstream route-table APIs and route/interface notifications, and upstream's dual-stack detection in `setinterface` |
+| 06 | Common CIDR Automatic system route planner | `local/route-exclusions` | `671754e8` | `local-only` | — | Deterministic normalization, subtraction, capacity checks, fuzz coverage, and large fixture |
+| 07 | Linux Excluded route prefixes | `local/route-exclusions` | `671754e8` | `local-only` | — | Common plan installation, incremental ownership, and reverse rollback |
+| 08 | macOS Excluded route prefixes | `local/route-exclusions` | `671754e8` | `local-only` | — | Exclusions after protected-default expansion and owned-route rollback |
+| 09 | Windows Excluded route prefixes | `local/route-exclusions` | `671754e8` | `local-only` | — | Wintun routes derived from the common route plan |
+| 10 | Optional Echo prober seam | `local/direct-echo` | `affff367` | `partial` | `70ef97d5`, `8703fdb1` | Upstream answers Echo in the stack itself, which is Local Echo. Residual: `StackOptions.EchoProber` diverts requests to a prober, the stack owns its lifetime and waits for in-flight replies on Close, replies carry the remote TTL, and missing carriers produce network unreachable from the TUN gateway |
+| 11 | Bounded Direct Echo engine | `local/direct-echo` | `affff367` | `local-only` | — | Shared sockets, remapping, matching, limits, carrier replacement, single-stack family degradation, cancellation, and shutdown |
+| 12 | Linux Direct Echo transport | `local/direct-echo` | `affff367` | `local-only` | — | Raw ICMPv4/ICMPv6 transport bound to the Linux carrier interface |
+| 13 | macOS Direct Echo transport | `local/direct-echo` | `affff367` | `local-only` | — | Family-specific Darwin raw-socket binding and reply metadata |
+| 14 | Direct Echo activation | `local/direct-echo` | `affff367` | `local-only` | — | Public configuration, supported-platform activation, startup validation with per-family carrier degradation, ICMP network-unreachable reporting, documentation, and explicit unsupported-platform failure |
+| 15 | FreeBSD carrier policy integration | `local/tun-carrier-policy` | `5436cdd3` | `partial` | `c1958dba`, `1dd2a0bd` | Retain upstream escape FIB implementation and system DNS takeover; connect it to the lifecycle owner, publish per-family carriers only after successful FIB synchronization, invalidate carriers on synchronization failure, and wait for monitor shutdown using a pollable descriptor |
+| 16 | FreeBSD Excluded route prefixes | `local/route-exclusions` | `671754e8` | `local-only` | — | Apply the common planner after upstream protected-default expansion, validate before interface creation, and propagate route rollback failures |
+
+## 2026-12-31 integration decisions (`main@b1ed35bd`)
+
+`main` advanced from `cb0b20ee` to `b1ed35bd` (v26.12.31) with 27 commits; local `main` already matched upstream. Clean dev `eb75073c` (tree `d68db0f5f0f35f3757e5148e2f13eed8ebe34f45`) is preserved at `backup/dev-before-upstream-sync-20261231-170943` until the sync is accepted. Old topic tips in stack order: `056acb8c`, `2e1ec39c`, `931e0c57`, `bd24a0b0`, `113ac26b`. Merge `2ff782ae` integrates the new topic tips before the 25 maintenance commits. No push, force-push, remote mutation, or deployment.
+
+- `567dbc26` removes the `app/routing` and `app/router/session` wrapper interfaces and updates `proxy/tun/tun_system_dns.go` to call `router.ContextFromSession`; `dac0d69e` replaces `session.Outbounds` with a single `session.Outbound` and adds `Name() string` to `proxy.Outbound`. Neither touches units 01–16; see `balancer-panel.md` and `upstream-bug-fixes.md` for the panel and freedom adaptations.
+- `8aedd6d4` (XDRIVE `db` backend), `1b02833e` (own WebSocket implementation), `632c549b` (gRPC over `common/http2` and `net/http`), `06479763` (MASQUE over `common/http2`), and `fcb1f685` (`tsudoku` finalmask) all dial through Xray's `FinalMask`/`serviceDial` closures or wrap existing connections, so scoped dialer controllers still apply. `12c8adde` fixes default local DNS initialization and continues to use `localdns.New()`. `efb2a9d7` (`TimeoutWrapperReader` Interrupt/Close propagation), `9ee9ed6e` (`OriginalDestination`), and `d58322b5` (WireGuard/MASQUE UDP response source address) do not touch units 01–16.
+- Units 01–16 keep their statuses and residual deltas unchanged. All three TUN topic commits rebased without conflicts and `git range-diff` shows all three patch-identical (`=`).
+
+## Verification at current baseline
+
+Go 1.27.5, Darwin arm64. All required checks of the upstream-sync skill passed on the integration tree (`go build ./...`, race tests for `transport/internet`, `app/dns/localdns`, `proxy/tun`, `proxy/freedom`, `app/panel`, `app/metrics`, `app/observatory/burst`, `core`, and `app/router -skip TestChinaSites`, `infra/conf -run '^TestTunConfig'`, `vprotogen -mode check`, and the Linux/Windows/FreeBSD `go vet` loop), plus `git diff --check` and queue `range-diff`. Additional targeted race tests for `app/proxyman/outbound` and `proxy/dns` also passed (to cover the `Outbound.Name()` adaptation). No conditional check was triggered. No privileged TUN smoke tests or foreign runtime tests ran.
 
 ## 2026-12-23 integration decisions (`main@cb0b20ee`)
 
@@ -64,7 +76,7 @@ All rows below are checked against `main@cb0b20ee`; the 2026-12-23 sync retains 
 - `d936ae39` (TURN finalmask) dials through the `MaskDialer` closures. Its fallback lookup uses `net.DefaultResolver`, as freedom, SRV/TXT lookups, and the realm finalmask already did, so it adds no new kind of path around the carrier policy. `58d5fcd6` and `0d9a2f51` replace the HTTP/2 client but keep Xray's dial function. `a9f182b3` wraps `ListenSystemUDP` on Windows; the system dialer opens its UDP sockets with its own `ListenConfig`.
 - Units 01–16 keep their statuses and residual deltas. The other commits do not touch them. `git range-diff` shows route exclusions patch-identical, carrier policy changed only at the conflict, and Direct Echo changed only in context. The rebuilt tree differs from a direct merge of upstream into the old `dev` only by that conflict resolution.
 
-## Verification at current baseline
+## Verification at `main@cb0b20ee`
 
 Go 1.27.5, Darwin arm64. All required checks of the upstream-sync skill passed on the integration tree, including the Linux, Windows, and FreeBSD vet loop. Conditional: the shared stack changed, so `proxy/wireguard` and `proxy/masque` tests ran and passed. The carrier-policy and Direct Echo tips also passed their package tests. The other conditional checks were not triggered. No privileged TUN run and no foreign runtime tests.
 

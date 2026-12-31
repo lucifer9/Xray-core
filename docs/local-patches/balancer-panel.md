@@ -4,7 +4,7 @@ This file tracks the local web panel for inspecting and switching balancers. It 
 
 ## Patch stack
 
-Checked against: `main@cb0b20ee851d7fd68a903756b0c6ae3cd6486349` (equal to `upstream/main` at sync time).
+Checked against: `main@b1ed35bdafa1625a8764fe8df95009fc66df0841` (equal to `upstream/main` at sync time).
 
 `local/panel` is based directly on `main` and does not depend on any TUN behavior; `dev` merges it with `local/direct-echo` and the `fix/*` branches.
 
@@ -22,20 +22,30 @@ The panel is disabled with a warning when routing is not configured. `/debug/var
 
 | Issue | Behavior unit | Local commit | Upstream status | Residual delta |
 |---|---|---|---|---|
-| P1 | Router inspection | `efcef9e1` | `local-only` | `Router.ListBalancers` (selectors, strategy, fallback, candidates, override, principle) and `Router.ListRuleTargets` (rule to outbound or balancer tag); upstream `ListRule` omits balancer tags and there is no balancer listing |
-| P2 | Atomic rule balancer switch | `efcef9e1` | `local-only` | `Router.SetRuleBalancer` swaps the rule slice under the router mutex; upstream only offers RemoveRule then AddRule, which leaves a window where traffic misses the rule |
-| P3 | Latest burst probe result | `86170c84` | `local-only` | `burst.Observer.LatestResults`; upstream exposes only window statistics, so a single on-demand `Check` result is not observable |
-| P4 | Panel HTTP handler | `167c4475` | `local-only` | `app/panel` (embedded page and JSON API: status, override, rule switch, route test, on-demand check) and one mount in `app/metrics.httpHandler` |
-| P5 | Global routing mode | `662adf08` | `local-only` | `Router.SetRoutingMode`/`GetRoutingMode` (`config`, `proxy` → balancer tag, `direct` → outbound tag), held in memory only. In `proxy` and `direct` mode `PickRoute` applies only rules whose outbound is a `dns` proxy; every other rule is skipped without being applied, so it triggers no DNS lookup and the IpIfNonMatch second pass does not run. Unmatched traffic goes to the mode target with an empty rule tag; the balancer is looked up by tag on each pick. `RuleTarget.KeptInGlobalMode` reports the kept rules |
-| P6 | Panel routing mode switch | `bd24a0b0` | `local-only` | `POST api/mode` (`direct` accepts only freedom outbounds); `api/status` gains `mode`, `directOutbounds`, and per-rule `keptInGlobal`; the page gains a proxy/config/direct switch and dims skipped rules |
+| P1 | Router inspection | `aa102fa9` | `local-only` | `Router.ListBalancers` (selectors, strategy, fallback, candidates, override, principle) and `Router.ListRuleTargets` (rule to outbound or balancer tag); upstream `ListRule` omits balancer tags and there is no balancer listing |
+| P2 | Atomic rule balancer switch | `aa102fa9` | `local-only` | `Router.SetRuleBalancer` swaps the rule slice under the router mutex; upstream only offers RemoveRule then AddRule, which leaves a window where traffic misses the rule |
+| P3 | Latest burst probe result | `6c0f003e` | `local-only` | `burst.Observer.LatestResults`; upstream exposes only window statistics, so a single on-demand `Check` result is not observable |
+| P4 | Panel HTTP handler | `4fb6a411` | `local-only` | `app/panel` (embedded page and JSON API: status, override, rule switch, route test, on-demand check) and one mount in `app/metrics.httpHandler` |
+| P5 | Global routing mode | `814f0a62` | `local-only` | `Router.SetRoutingMode`/`GetRoutingMode` (`config`, `proxy` → balancer tag, `direct` → outbound tag), held in memory only. In `proxy` and `direct` mode `PickRoute` applies only rules whose outbound is a `dns` proxy (identified via upstream `proxy.Outbound.Name() == "dns"`, with no local edit to `proxy/dns/dns.go`); every other rule is skipped without being applied, so it triggers no DNS lookup and the IpIfNonMatch second pass does not run. Unmatched traffic goes to the mode target with an empty rule tag; the balancer is looked up by tag on each pick. `RuleTarget.KeptInGlobalMode` reports the kept rules |
+| P6 | Panel routing mode switch | `7eec3768` | `local-only` | `POST api/mode` (`direct` accepts only freedom outbounds); `api/status` gains `mode`, `directOutbounds`, and per-rule `keptInGlobal`; the page gains a proxy/config/direct switch and dims skipped rules |
 
 Interaction with upstream Lua routing (`8855145e`, checked 2026-10-11): when `routing.script` is set, `Router.PickRoute` returns the script's result and never consults the rule list. P1 still lists rules and balancers, and P2 still swaps the rule slice, but neither changes routing decisions in that mode; the panel's route test follows the script because it calls `PickRoute`. The script's `xray.router.PickOutbound` calls `Balancer.PickOutbound`, so panel overrides still apply to balancers picked from Lua. Upstream supplies none of P1–P4, so they stay `local-only`; no code change was made. P5 rejects `SetRoutingMode` for `proxy` and `direct` when a script is set, because the mode would have no effect.
 
-Global mode also skips any rule that forwards API (commander) or reverse traffic; the panel itself is served by the metrics listener and does not pass through the router. A rule kept in global mode is identified by the target proxy's `DNSOutbound()` marker, so a change to how `outbound.Handler` exposes its proxy breaks P5; `TestPanelRoutingMode` checks this with real handlers.
+Global mode also skips any rule that forwards API (commander) or reverse traffic; the panel itself is served by the metrics listener and does not pass through the router. A rule kept in global mode is identified by the target proxy's `Name() == "dns"` (added to `proxy.Outbound` in `dac0d69e`), so a change to how `outbound.Handler` exposes its proxy breaks P5; `TestPanelRoutingMode` checks this with real handlers.
 
 Upstream overlap signals to watch: new RoutingService methods for balancer listing or rule updates (P1, P2), an ObservatoryService method for on-demand checks or per-sample results (P3), changes to `app/metrics.httpHandler` (P4 mount conflict), and a global, override, or catch-all mode in `Router.PickRoute` or RoutingService (P5).
 
 ## Verification at current baseline
+
+Rebased on 2026-12-31 onto `main@b1ed35bd`. P1–P6 stay `local-only`: upstream provides none of these features. Adaptations and delta reduction:
+
+- `567dbc26` removes `app/routing` and `app/router/session`, switching `Router.PickRoute` to concrete `*router.Context`/`*router.Route` (`OutboundTag`, `RuleTag`); `app/router/router.go`, `app/router/inspect_test.go`, `app/router/mode_test.go`, and `app/panel/panel.go` were updated to match (the only conflict was in `app/router/router.go`).
+- `dac0d69e` replaces `session.ContextWithOutbounds` with `session.ContextWithOutbound` (updated in `inspect_test.go` and `mode_test.go`) and adds `Name() string` to `proxy.Outbound`. `Router.keptInGlobalMode` now checks `out != nil && out.Name() == "dns"`, dropping the local `DNSOutbound()` marker from `proxy/dns/dns.go`.
+- `c02d6ac5` changes only `app/router/condition.go` logging and typo text.
+
+`git range-diff` shows commits 2 and 5 patch-identical and commits 1, 3, and 4 changed only for the adaptations above. Race tests for `app/panel`, `app/metrics`, `app/observatory/burst`, `core`, `app/proxyman/outbound`, `proxy/dns`, and `app/router` (excluding `TestChinaSites`) passed on the topic tip and integration tree. The HTTP smoke test was not triggered.
+
+## Verification at `main@cb0b20ee`
 
 Rebased on 2026-12-23 onto `main@cb0b20ee` without conflicts; all five commits are patch-identical. P1–P6 stay `local-only`: the 18 upstream commits do not touch `app/router`, `app/metrics`, `app/observatory`, `app/proxyman/outbound`, `proxy/dns`, or `core/xray.go`. The race tests for panel, metrics, burst, core, and router (excluding `TestChinaSites`) passed. The HTTP smoke test was not triggered.
 
